@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="redmi_usbc" translatable="false">USB-C</string>
+    <string name="redmi_hdmi1" translatable="false">HDMI 1</string>
+    <string name="redmi_hdmi2" translatable="false">HDMI 2</string>
+    <string name="redmi_updates">App updates</string>
+    <string name="redmi_uninstall">Uninstall app</string>
+    <string name="redmi_app_store">+ Get apps</string>
+    <string name="redmi_store_hint">Up: Get apps</string>
     <string name="app_name">Home</string>
     <string name="inputs">Inputs</string>
     <string name="wifi">Wi-Fi</string>

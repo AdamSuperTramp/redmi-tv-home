@@ -367,11 +367,18 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         @Override
         public void onInputAdded(String inputId) {
             updateInputsButton();
+            updateRedmiUsbC();
         }
 
         @Override
         public void onInputRemoved(String inputId) {
             updateInputsButton();
+            updateRedmiUsbC();
+        }
+
+        @Override
+        public void onInputStateChanged(String inputId, int state) {
+            updateRedmiUsbC();
         }
     };
     /** Listens for any VPN coming up or going down, even one this app's traffic is excluded from. */
@@ -674,6 +681,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             // A single row never shows the names under its tiles (the title above the row names the app), so the
             // 7dp gap and 22dp label item_app.xml keeps for them would only lift the row: sit it that much lower.
             if (singleRow && !cfg.alwaysShowNames) want += (int) (29 * density);
+            if (cfg.appLibrary && !cfg.libraryButton && rowsBelowDock == 0 && !singleRow) want = Math.max(0, want - (int) (42 * density));
             if (grid.getPaddingTop() != want) {
                 grid.setPadding(grid.getPaddingLeft(), want, grid.getPaddingRight(), grid.getPaddingBottom());
                 // A vertical grid parks the dock on the new padding line by scrolling (onTileFocused); a sideways
@@ -781,11 +789,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             ((TextView) btnSettings).setText(R.string.launcher_settings);
             ((TextView) btnSettings).setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_home_settings_pill, 0, 0, 0);
         }
-        btnSettings.setOnClickListener(v -> {
-            if (launcherSettingsButton) startActivityForResult(
-                    new Intent(this, LauncherSettingsActivity.class), LAUNCHER_SETTINGS_REQUEST);
-            else open(systemIntent(Settings.ACTION_SETTINGS));
-        });
+        ((TextView) btnSettings).setText(R.string.app_library);
+        ((TextView) btnSettings).setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_apps_pill, 0, 0, 0);
+        btnSettings.setOnClickListener(v -> onLibraryRequested());
+        btnSettings.setVisibility(View.VISIBLE);
         btnReorder = findViewById(R.id.btnReorder);
         btnReorder.setOnClickListener(v -> toggleReorder());
         btnReorder.setVisibility(cfg.reorderButton ? View.VISIBLE : View.GONE);
@@ -797,8 +804,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             onLibraryRequested();
             libraryFromTopBar = true;   // closing it goes back to this button, not to the pill after the last row
         });
-        btnLibraryTop.setVisibility(cfg.libraryButton && cfg.appLibrary ? View.VISIBLE : View.GONE);
+        btnLibraryTop.setVisibility(View.GONE);
         addTopBarApps(cfg.topBarApps, cfg.launchActions);
+        addRedmiSourceButtons();
         iconOnlyButtons = cfg.iconOnlyButtons;
         topMenu = cfg.topMenu;
         wifiIconOnly = iconOnlyButtons && cfg.wifiLabelWidth <= 0;
@@ -1012,6 +1020,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        updateRedmiUsbC();
         // A festival that started or ended while Home was in the background: rebuild with or without it.
         if (festive != festival.active(LocalDate.now())) {
             recreate();
@@ -1668,6 +1677,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     // ---- glass highlight -------------------------------------------------------------------------
+
+    @Override
+    public void onLibrarySettings() {
+        open(systemIntent(Settings.ACTION_SETTINGS));
+    }
 
     @Override
     public void onLibraryRequested() {
@@ -2415,6 +2429,40 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (button != btnInputs && button.getVisibility() == View.VISIBLE) return button;
         }
         return findViewById(R.id.btnSettings);
+    }
+
+    private TextView redmiUsbC;
+
+    private void updateRedmiUsbC() {
+        if (redmiUsbC == null) return;
+        TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
+        String id = "com.mediatek.tvinput/.dp.DpInputService/HW10";
+        if (tim == null || tim.getTvInputInfo(id) == null) {
+            redmiUsbC.setVisibility(View.VISIBLE); // Unknown state: keep the entry accessible.
+            return;
+        }
+        redmiUsbC.setVisibility(tim.getInputState(id) == TvInputManager.INPUT_STATE_DISCONNECTED
+                ? View.GONE : View.VISIBLE);
+    }
+
+    /** Redmi G Pro 32U: direct source controls, using this model's verified Xiaomi source IDs. */
+    private void addRedmiSourceButtons() {
+        ViewGroup bar = findViewById(R.id.topButtons);
+        int[] labels = {R.string.redmi_usbc, R.string.redmi_hdmi1, R.string.redmi_hdmi2};
+        int[] sources = {30, 23, 24};
+        for (int i = 0; i < labels.length; i++) {
+            TextView button = (TextView) getLayoutInflater().inflate(R.layout.redmi_source_button, bar, false);
+            button.setId(View.generateViewId());
+            button.setText(labels[i]);
+            final int source = sources[i];
+            button.setOnClickListener(v -> open(new Intent("com.xiaomi.mitv.tvplayer.EXTSRC_PLAY")
+                    .setClassName("com.xiaomi.mitv.tvplayer", "com.xiaomi.mitv.tvplayer.ExternalSourceActivity")
+                    .putExtra("input", source)));
+            bar.addView(button, bar.indexOfChild(findViewById(R.id.btnSettings)));
+            topAppButtons.add(button);
+            if (source == 30) redmiUsbC = button;
+        }
+        updateRedmiUsbC();
     }
 
     /** top_bar_apps buttons, in bar order. */
@@ -3529,6 +3577,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 if (vendor != null) open(vendor);
             });
         }
+        addSettingsMenuRow(rows, popup, R.string.redmi_app_store, () -> open(
+                new Intent(Intent.ACTION_VIEW, Uri.parse("market://appstore.mitv.xiaomi.com/home"))
+                        .setPackage("com.xiaomi.mitv.appstore")));
+        if (appLibraryEnabled) addSettingsMenuRow(rows, popup, R.string.app_library, this::onLibraryRequested);
         if (moduleCards) addSettingsMenuRow(rows, popup, R.string.module_cards, this::showModuleCards);
         if (dockRow) addSettingsMenuRow(rows, popup, R.string.dock_edit, this::startDockEdit);
         addSettingsMenuRow(rows, popup, R.string.reorder, this::toggleReorder);
@@ -3564,11 +3616,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         View panel = getLayoutInflater().inflate(R.layout.popup_inputs, root, false);
         LinearLayout rows = panel.findViewById(R.id.rows);
         PopupWindow popup = glassPopup(panel, (int) (200 * density));
-        if (dockRow && position < adapter.movableCount()) {
-            boolean inDock = position < COLUMNS;
-            addSettingsMenuRow(rows, popup, inDock ? R.string.tile_replace_in_dock : R.string.tile_add_to_dock,
-                    () -> startDockEditFor(key, inDock));
-        }
         if (position < adapter.movableCount()) addSettingsMenuRow(rows, popup, R.string.tile_move, () -> {
             if (!beginReorder()) return;
             int at = adapter.positionOf(key);   // beginReorder can rebuild the tiles
@@ -3581,9 +3628,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (LibraryApps.save(this, pkg, false)) reloadApps(false);
             else Toast.makeText(this, R.string.library_save_failed, Toast.LENGTH_LONG).show();
         });
-        // Some firmware has no App info page at all; a row that only toasts "can't open" helps nobody.
-        Intent info = SystemSettings.appInfo(this, pkg);
-        if (info != null) addSettingsMenuRow(rows, popup, R.string.library_app_info, () -> open(info));
+        Intent uninstall = SystemSettings.uninstall(this, pkg);
+        if (uninstall != null) addSettingsMenuRow(rows, popup, R.string.redmi_uninstall, () -> open(uninstall));
         panel.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
         popup.setWidth(Math.max((int) (200 * density), panel.getMeasuredWidth()));
         // Dock tiles sit near the bottom of the screen: open the menu above the tile when it would not fit below.

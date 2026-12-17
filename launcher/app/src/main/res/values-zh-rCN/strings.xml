@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="redmi_updates">应用更新</string>
+    <string name="redmi_uninstall">卸载应用</string>
+    <string name="redmi_app_store">＋ 下载应用</string>
+    <string name="redmi_store_hint">向上：下载应用</string>
     <string name="app_name">主屏幕</string>
     <string name="inputs">输入源</string>
     <string name="wifi">无线网络</string>

@@ -8,6 +8,8 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
+import android.content.pm.ApplicationInfo;
+import android.net.Uri;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -85,6 +87,7 @@ final class AppLibraryDialog {
     private final boolean animations;
     private final boolean rtl;
     private TextView instructions;
+    private final int storeButtonId = View.generateViewId();
     private int totalApps;
     final PopupWindow popup;
     private final float density;
@@ -231,7 +234,8 @@ final class AppLibraryDialog {
             // Prefer the TV entry when an app declares both categories.
             for (String category : new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER}) {
                 for (ResolveInfo info : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category), 0)) {
-                    if (info.activityInfo == null || !info.activityInfo.exported) continue;
+                    if (info.activityInfo == null || !info.activityInfo.exported
+                            || (info.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
                     String pkg = info.activityInfo.packageName;
                     if (Intent.CATEGORY_LEANBACK_LAUNCHER.equals(category)) tv.add(pkg);
                     if (!pkg.equals(self) && !LibraryApps.excludedFromCatalog(excludedApps, pkg) && !unique.containsKey(pkg)) unique.put(pkg, info);
@@ -283,6 +287,9 @@ final class AppLibraryDialog {
         Collator collator = Collator.getInstance();
         apps.sort((a, b) -> {
             String pa = a.activityInfo.packageName, pb = b.activityInfo.packageName;
+            boolean userA = (a.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) == 0;
+            boolean userB = (b.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) == 0;
+            if (userA != userB) return userA ? -1 : 1;
             if (selectionMode) return LibraryApps.compareCatalog(home.get(pa), label(a), pa,
                     home.get(pb), label(b), pb, collator);
             int priority = LibraryApps.comparePriority(home.get(pa), installTimes.get(pa),
@@ -345,7 +352,8 @@ final class AppLibraryDialog {
     private String hint(boolean home) {
         if (selectionMode) return activity.getString(android.R.string.ok) + ": "
                 + activity.getString(home ? R.string.library_remove_shortcut : R.string.library_add_home);
-        return activity.getString(home || okOpens ? R.string.library_hint_open : R.string.library_hint_add);
+        return activity.getString(home || okOpens ? R.string.library_hint_open : R.string.library_hint_add)
+                + "   ·   " + activity.getString(R.string.redmi_store_hint);
     }
 
     private void showCatalog() {
@@ -364,7 +372,52 @@ final class AppLibraryDialog {
         TextView count = text(activity.getResources().getQuantityString(
                 R.plurals.library_app_count, totalApps, totalApps), 13, 0xA6FFFFFF);
         count.setSingleLine(true);
+        TextView store = text(activity.getString(R.string.redmi_app_store), 18, Color.WHITE);
+        store.setId(storeButtonId);
+        store.setGravity(Gravity.CENTER);
+        store.setPadding(dp(14), 0, dp(14), 0);
+        store.setFocusable(true);
+        store.setClickable(true);
+        store.setBackground(surface(0xFFD07A4D, 14));
+        store.setOnFocusChangeListener((v, focused) -> {
+            store.setBackground(surface(focused ? 0xFFFFD7AD : 0xFFD07A4D, 14));
+            store.setTextColor(focused ? 0xFF563320 : Color.WHITE);
+        });
+        store.setOnClickListener(v -> {
+            try {
+                activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://appstore.mitv.xiaomi.com/home"))
+                        .setPackage("com.xiaomi.mitv.appstore"));
+                close();
+            } catch (ActivityNotFoundException e) {
+                Toast.makeText(activity, R.string.redmi_app_store, Toast.LENGTH_SHORT).show();
+            }
+        });
+        count.setPadding(0, 0, dp(16), 0);
         header.addView(count, new LinearLayout.LayoutParams(-2, -2));
+        TextView updates = text(activity.getString(R.string.redmi_updates), 16, Color.WHITE);
+        updates.setGravity(Gravity.CENTER);
+        updates.setPadding(dp(14), 0, dp(14), 0);
+        updates.setFocusable(true);
+        updates.setClickable(true);
+        updates.setBackground(surface(0xFF586A63, 14));
+        updates.setOnFocusChangeListener((v, focused) -> {
+            updates.setBackground(surface(focused ? 0xFFFFD7AD : 0xFF586A63, 14));
+            updates.setTextColor(focused ? 0xFF563320 : Color.WHITE);
+        });
+        updates.setOnClickListener(v -> {
+            try {
+                Intent intent = new Intent("com.xiaomi.mitv.appstore.appmanager.upmanager.upmanageractivity")
+                        .setClassName("com.xiaomi.mitv.appstore", "com.xiaomi.mitv.appstore.appmanager.upmanager.UpManagerActivity");
+                activity.startActivity(intent);
+                close();
+            } catch (ActivityNotFoundException | SecurityException e) {
+                Toast.makeText(activity, R.string.not_available, Toast.LENGTH_SHORT).show();
+            }
+        });
+        LinearLayout.LayoutParams updateParams = new LinearLayout.LayoutParams(-2, dp(36));
+        updateParams.setMarginEnd(dp(10));
+        header.addView(updates, updateParams);
+        header.addView(store, new LinearLayout.LayoutParams(-2, dp(36)));
         // The launcher has no global supportsRtl: explicitly mirror this horizontal row.
         if (rtl) {
             header.removeView(count);
@@ -382,7 +435,7 @@ final class AppLibraryDialog {
             instructions.setVisibility(View.GONE);
             heading(activity.getString(R.string.library_empty));
             panel.setFocusableInTouchMode(true);
-            panel.requestFocus();
+            store.requestFocus();
             return;
         }
         shelf = new FrameLayout(activity);
@@ -548,6 +601,14 @@ final class AppLibraryDialog {
                 Toast.makeText(activity, activity.getString(R.string.cant_open, label(app)), Toast.LENGTH_SHORT).show();
             }
         });
+        Intent uninstall = SystemSettings.uninstall(activity, pkg);
+        if (uninstall != null) addAction(rows, R.string.redmi_uninstall, () -> {
+            close();
+            try { activity.startActivity(uninstall); }
+            catch (ActivityNotFoundException | SecurityException e) {
+                Toast.makeText(activity, activity.getString(R.string.cant_open, label(app)), Toast.LENGTH_SHORT).show();
+            }
+        });
         int menuWidth = dp(220);
         for (int i = 0; i < rows.getChildCount(); i++) {
             TextView title = rows.getChildAt(i).findViewById(R.id.title);
@@ -645,6 +706,7 @@ final class AppLibraryDialog {
         }
         @Override public void onBindViewHolder(@NonNull Row holder, int position) {
             ResolveInfo app = apps.get(position);
+            holder.itemView.setNextFocusUpId(storeButtonId);
             String pkg = app.activityInfo.packageName;
             bindIcon(holder.itemView.findViewById(R.id.icon), app);
             TextView name = holder.itemView.findViewById(R.id.title);
@@ -679,8 +741,12 @@ final class AppLibraryDialog {
             });
             holder.itemView.setOnKeyListener((v, key, event) -> {
                 int index = holder.getBindingAdapterPosition();
-                return event.getAction() == KeyEvent.ACTION_DOWN && (key == KeyEvent.KEYCODE_DPAD_UP
-                        || key == KeyEvent.KEYCODE_DPAD_DOWN
+                if (key == KeyEvent.KEYCODE_DPAD_UP && event.getAction() == KeyEvent.ACTION_DOWN) {
+                    View store = panel.findViewById(storeButtonId);
+                    if (store != null) store.requestFocus();
+                    return true;
+                }
+                return event.getAction() == KeyEvent.ACTION_DOWN && (key == KeyEvent.KEYCODE_DPAD_DOWN
                         || (rtl ? key == KeyEvent.KEYCODE_DPAD_RIGHT : key == KeyEvent.KEYCODE_DPAD_LEFT) && index == 0
                         || (rtl ? key == KeyEvent.KEYCODE_DPAD_LEFT : key == KeyEvent.KEYCODE_DPAD_RIGHT) && index == apps.size() - 1);
             });

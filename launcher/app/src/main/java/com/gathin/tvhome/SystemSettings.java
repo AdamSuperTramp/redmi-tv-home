@@ -4,6 +4,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.provider.Settings;
@@ -63,4 +64,17 @@ final class SystemSettings {
         Intent info = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg));
         return context.getPackageManager().resolveActivity(info, PackageManager.MATCH_DEFAULT_ONLY) != null ? info : null;
     }
+    /** Only offer uninstall for ordinary apps; the system always confirms the requested removal. */
+    static Intent uninstall(Context context, String pkg) {
+        if (pkg == null || pkg.equals(context.getPackageName()) || pkg.equals("com.gathin.tvhome")
+                || pkg.equals("com.example.adbguardian")) return null;
+        PackageManager pm = context.getPackageManager();
+        try {
+            ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
+            if ((info.flags & ApplicationInfo.FLAG_SYSTEM) != 0) return null;
+        } catch (PackageManager.NameNotFoundException e) { return null; }
+        Intent intent = new Intent(Intent.ACTION_DELETE, Uri.fromParts("package", pkg, null));
+        return pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY) != null ? intent : null;
+    }
+
 }

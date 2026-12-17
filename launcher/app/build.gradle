@@ -7,12 +7,27 @@ android {
     compileSdk 34
 
     defaultConfig {
-        // Opt-in identity for firmware with a package-name HOME allowlist; see docs/devices/xiaomi-mitv-aetp0-dofus.md.
-        applicationId providers.gradleProperty('launcherApplicationId').getOrElse('com.gathin.tvhome')
+        applicationId providers.gradleProperty('launcherApplicationId').getOrElse('io.github.adamsupertramp.redmitvhome')
         minSdk 26
         targetSdk 34
-        versionCode 11
-        versionName '3.2'
+        versionCode 12
+        versionName '3.2-redmi1'
+    }
+
+    def localSigning = providers.gradleProperty('localSigning').getOrElse('false') == 'true'
+    if (localSigning) {
+        signingConfigs {
+            localRelease {
+                storeFile file(providers.environmentVariable('CLEANYOUTV_KEYSTORE').get())
+                storePassword providers.environmentVariable('CLEANYOUTV_STORE_PASS').get()
+                keyAlias providers.environmentVariable('CLEANYOUTV_KEY_ALIAS').get()
+                keyPassword providers.environmentVariable('CLEANYOUTV_KEY_PASS').get()
+            }
+        }
+    }
+
+    if (providers.gradleProperty('localResources').getOrElse('false') == 'true') {
+        sourceSets.release.res.srcDir(rootProject.file('../.local/res'))
     }
 
     buildTypes {
@@ -21,8 +36,7 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            // Sideloaded over ADB, never published: sign with the debug key so it installs over a debug build.
-            signingConfig signingConfigs.debug
+            if (localSigning) signingConfig signingConfigs.localRelease
         }
     }
 
