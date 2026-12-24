@@ -5,8 +5,10 @@
     <string name="redmi_hdmi2" translatable="false">HDMI 2</string>
     <string name="redmi_updates">App updates</string>
     <string name="redmi_uninstall">Uninstall app</string>
-    <string name="redmi_app_store">+ Get apps</string>
-    <string name="redmi_store_hint">Up: Get apps</string>
+    <string name="redmi_app_store">+ Get</string>
+    <string name="redmi_store_hint">↑ Get apps</string>
+    <string name="redmi_store_open_hint">OK Open Dangbei Market · Back Done</string>
+    <string name="redmi_store_missing">Install Dangbei Market first</string>
     <string name="app_name">Home</string>
     <string name="inputs">Inputs</string>
     <string name="wifi">Wi-Fi</string>
@@ -126,6 +128,12 @@
     <string name="library_recent">New · Add to Home</string>
     <string name="library_hint_add">Press to add to Home · Hold for options</string>
     <string name="library_hint_open">Press to open · Hold for options</string>
+    <string name="library_hint_toggle">OK Toggle · Hold Open/Uninstall · Back Done</string>
+    <string name="library_status_shown">Shown</string>
+    <string name="library_status_hidden">Hidden</string>
+    <string name="library_shown_count">Shown on Home %1$d / %2$d</string>
+    <string name="library_download_title">Get apps</string>
+    <string name="library_download_subtitle">Dangbei Market</string>
     <plurals name="library_app_count">
         <item quantity="one">%1$d app</item>
         <item quantity="other">%1$d apps</item>

@@ -2,8 +2,10 @@
 <resources>
     <string name="redmi_updates">应用更新</string>
     <string name="redmi_uninstall">卸载应用</string>
-    <string name="redmi_app_store">＋ 下载应用</string>
-    <string name="redmi_store_hint">向上：下载应用</string>
+    <string name="redmi_app_store">＋ 下载</string>
+    <string name="redmi_store_hint">↑ 下载应用</string>
+    <string name="redmi_store_open_hint">确定 打开当贝市场 · 返回 完成</string>
+    <string name="redmi_store_missing">请先安装当贝市场</string>
     <string name="app_name">主屏幕</string>
     <string name="inputs">输入源</string>
     <string name="wifi">无线网络</string>
@@ -104,6 +106,12 @@
     <string name="library_recent">新安装 · 添加到主屏幕</string>
     <string name="library_hint_add">按下添加到主屏幕 · 长按查看选项</string>
     <string name="library_hint_open">按下打开 · 长按查看选项</string>
+    <string name="library_hint_toggle">确定 切换显示 · 长按 打开/卸载 · 返回 完成</string>
+    <string name="library_status_shown">已显示</string>
+    <string name="library_status_hidden">未显示</string>
+    <string name="library_shown_count">桌面已显示 %1$d / %2$d</string>
+    <string name="library_download_title">下载应用</string>
+    <string name="library_download_subtitle">当贝市场</string>
     <plurals name="library_app_count">
         <item quantity="other">%1$d 个应用</item>
     </plurals>

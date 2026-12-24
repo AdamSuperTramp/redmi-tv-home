@@ -3,13 +3,13 @@ package com.gathin.tvhome;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
-import android.content.pm.ApplicationInfo;
-import android.net.Uri;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -22,6 +22,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -30,10 +31,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
-import androidx.dynamicanimation.animation.FloatPropertyCompat;
-import androidx.dynamicanimation.animation.SpringAnimation;
-import androidx.dynamicanimation.animation.SpringForce;
-import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import java.text.Collator;
@@ -48,15 +46,16 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Predicate;
 
-/** On-demand installed-app picker. Uses the launcher's glass resources; no backdrop capture or blur. */
+/** On-demand installed-app grid picker with calm glass styling and D-pad navigation. */
 final class AppLibraryDialog {
-    /**
-     * The catalogue, the labels and the icons load here, off the UI thread: each label and icon opens the app's
-     * resources, and on a TCL G09 that froze Home for 60-140 ms (2 to 4 janky frames) every time the library opened.
-     */
     private static final ExecutorService LOADER = Executors.newSingleThreadExecutor();
-    /** Labels kept between openings (LOADER thread only), until the app is updated. */
     private static final Map<String, Known> KNOWN = new HashMap<>();
+    private static final String[] MARKET_PACKAGES = new String[]{
+            "com.dbappstore.lite",
+            "com.dangbeimarket",
+            "com.dangbei.market",
+            "com.dangbei.tvmarket"
+    };
 
     private static final class Known {
         final long updated;
@@ -68,13 +67,32 @@ final class AppLibraryDialog {
         }
     }
 
+    /** Launches the configured third-party TV app market (Dangbei Market). */
+    static boolean openMarket(Context context) {
+        PackageManager pm = context.getPackageManager();
+        for (String pkg : MARKET_PACKAGES) {
+            Intent intent = pm.getLeanbackLaunchIntentForPackage(pkg);
+            if (intent == null) intent = pm.getLaunchIntentForPackage(pkg);
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                try {
+                    context.startActivity(intent);
+                    return true;
+                } catch (ActivityNotFoundException | SecurityException ignored) {
+                    // Try next candidate package.
+                }
+            }
+        }
+        Toast.makeText(context, R.string.redmi_store_missing, Toast.LENGTH_SHORT).show();
+        return false;
+    }
+
     private final Handler main = new Handler(Looper.getMainLooper());
-    /** Icons loaded for this opening, dropped with it. */
     private final Map<String, Drawable> icons = new HashMap<>();
     private final Set<String> iconsLoading = new HashSet<>();
+    private final Set<String> tvPackages = new HashSet<>();
     private final Runnable dismissed;
     private boolean closed;
-    /** Only the latest load fills the catalogue, and it shows the popup if an opening is waiting. */
     private final LibraryLoads loads = new LibraryLoads();
     private final Activity activity;
     private final Predicate<String> onHome;
@@ -82,61 +100,45 @@ final class AppLibraryDialog {
     private final LinearLayout panel;
     private final boolean reducedMotion;
     private final boolean selectionMode;
-    /** library_ok_opens without app_library_selection: OK opens every app, Add to Home is in the hold menu. */
     private final boolean okOpens;
     private final boolean animations;
     private final boolean rtl;
+    private final Set<String> excludedApps;
     private TextView instructions;
+    private TextView countView;
     private final int storeButtonId = View.generateViewId();
     private int totalApps;
     final PopupWindow popup;
     private final float density;
     private List<ResolveInfo> apps = new ArrayList<>();
+    private final Map<String, Boolean> homeState = new HashMap<>();
     private String selectedPackage;
     private int selectedPosition;
-    private int selectedOffset;
+    private int lastGridPosition;
     private final Map<String, Long> installTimes = new HashMap<>();
     private final Map<String, String> labels = new HashMap<>();
     private long catalogTime;
     private PopupWindow actionPopup;
     private RecyclerView catalog;
-    private FrameLayout shelf;
-    private GlassView highlight;
-    private SpringAnimation spring;
-    private float scrollOffset;
-    private boolean highlightShown;
+    private Catalog catalogAdapter;
     private final int catalogWidth;
+    private final int catalogHeight;
+    private final int columns;
 
-    private void stopHighlight() {
-        if (spring != null) spring.cancel();
-        if (catalog != null) catalog.stopScroll();
-        catalog = null;
-        highlightShown = false;
-    }
-
-    private void highlight(View card, boolean animate) {
-        if (highlight == null || card.getParent() == null) return;
-        Rect rect = new Rect(0, 0, card.getWidth(), card.getHeight());
-        shelf.offsetDescendantRectToMyCoords(card, rect);
-        ViewGroup.LayoutParams lp = highlight.getLayoutParams();
-        lp.width = rect.width() + dp(12);
-        lp.height = rect.height() + dp(12);
-        highlight.setLayoutParams(lp);
-        highlight.setTranslationY(rect.top - dp(6));
-        float x = rect.left - dp(6) + scrollOffset;
-        if (!highlightShown || !animate || !animations) {
-            spring.cancel();
-            highlight.setTranslationX(x - scrollOffset);
-        } else spring.animateToFinalPosition(x);
-        highlightShown = true;
-        highlight.setAlpha(1f);
-    }
-
-    private GradientDrawable surface(int color, int radius) {
+    private GradientDrawable surface(int color, int radius, int strokeColor, int strokePx) {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(color);
         bg.setCornerRadius(dp(radius));
-        bg.setStroke(dp(1), 0x18FFFFFF);
+        if (strokePx > 0) bg.setStroke(strokePx, strokeColor);
+        return bg;
+    }
+
+    private GradientDrawable panelBackground() {
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xF2222328, 0xF5141519});
+        bg.setCornerRadius(dp(26));
+        bg.setStroke(dp(1), 0x2EFFFFFF);
         return bg;
     }
 
@@ -146,11 +148,9 @@ final class AppLibraryDialog {
         if (popup.isShowing()) popup.update(width, height);
     }
 
-    /** library_excluded_apps (config.xml), never offered in the catalogue; empty by default, so existing
-     *  setups are unaffected. See LibraryApps.excludedFromCatalog(). */
-    private final Set<String> excludedApps;
-
-    AppLibraryDialog(Activity activity, boolean animations, boolean reducedMotion, boolean selectionMode, boolean okOpens, Predicate<String> onHome, Runnable changed, Runnable dismissed, Set<String> excludedApps) {
+    AppLibraryDialog(Activity activity, boolean animations, boolean reducedMotion, boolean selectionMode,
+                     boolean okOpens, Predicate<String> onHome, Runnable changed, Runnable dismissed,
+                     Set<String> excludedApps) {
         this.activity = activity;
         this.animations = animations;
         this.rtl = activity.getResources().getBoolean(R.bool.rtl_app_grid);
@@ -162,23 +162,29 @@ final class AppLibraryDialog {
         this.dismissed = dismissed;
         this.excludedApps = excludedApps;
         density = activity.getResources().getDisplayMetrics().density;
+
         panel = new LinearLayout(activity);
         panel.setLayoutDirection(rtl ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(12), dp(8), dp(12), dp(12));
-        panel.setBackgroundResource(R.drawable.glass_panel);
+        panel.setBackground(panelBackground());
+        panel.setClipChildren(false);
+        panel.setClipToPadding(false);
+
         View decor = activity.getWindow().getDecorView();
-        catalogWidth = Math.min(dp(800), Math.max(dp(200), decor.getWidth() - dp(64)));
-        int width = catalogWidth;
-        int height = dp(280);
-        popup = new PopupWindow(panel, width, height, true);
+        int maxW = decor.getWidth() > 0 ? decor.getWidth() - dp(72) : dp(860);
+        int maxH = decor.getHeight() > 0 ? decor.getHeight() - dp(64) : dp(460);
+        catalogWidth = Math.min(dp(860), Math.max(dp(360), maxW));
+        catalogHeight = Math.min(dp(460), Math.max(dp(280), maxH));
+        columns = Math.max(3, Math.min(5, (catalogWidth - dp(40)) / dp(156)));
+
+        popup = new PopupWindow(panel, catalogWidth, catalogHeight, true);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         popup.setOutsideTouchable(true);
         popup.setAnimationStyle(0);
         popup.setOnDismissListener(() -> {
             closed = true;
             dismissActions();
-            stopHighlight();
+            catalog = null;
             icons.clear();
             dismissed.run();
         });
@@ -189,7 +195,7 @@ final class AppLibraryDialog {
         if (popup.isShowing()) {
             popup.dismiss();
         } else if (!closed) {
-            closed = true;   // still loading: it never shows
+            closed = true;
             dismissed.run();
         }
     }
@@ -204,25 +210,26 @@ final class AppLibraryDialog {
         if (container.getLayoutParams() instanceof WindowManager.LayoutParams) {
             WindowManager.LayoutParams params = (WindowManager.LayoutParams) container.getLayoutParams();
             params.flags |= WindowManager.LayoutParams.FLAG_DIM_BEHIND;
-            params.dimAmount = 0.55f;
+            params.dimAmount = 0.68f;
             activity.getWindowManager().updateViewLayout(container, params);
         }
         panel.setAlpha(0f);
-        panel.animate().alpha(1f).setDuration(reducedMotion ? Motion.REDUCED_MS : 180).start();
+        if (!reducedMotion && animations) {
+            panel.setScaleX(0.96f);
+            panel.setScaleY(0.96f);
+            panel.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                    .setDuration(200)
+                    .setInterpolator(new DecelerateInterpolator(1.6f))
+                    .start();
+        } else {
+            panel.animate().alpha(1f).setDuration(Motion.REDUCED_MS).start();
+        }
     }
-
-    /** Called by the activity's existing package receiver; an uninstall cannot leave a stale action. */
-    /** Packages with a leanback entry, from the last refresh. */
-    private final java.util.Set<String> tvPackages = new java.util.HashSet<>();
 
     void refresh() {
         load(false);
     }
 
-    /**
-     * Reads the catalogue on LOADER, then fills it on the UI thread. reveal: from opening the library; the popup
-     * appears once the latest load has filled it, even when a refresh replaced the opening's own load.
-     */
     private void load(boolean reveal) {
         dismissActions();
         int load = loads.start(reveal);
@@ -231,14 +238,15 @@ final class AppLibraryDialog {
         LOADER.execute(() -> {
             Map<String, ResolveInfo> unique = new LinkedHashMap<>();
             Set<String> tv = new HashSet<>();
-            // Prefer the TV entry when an app declares both categories.
             for (String category : new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER}) {
                 for (ResolveInfo info : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category), 0)) {
                     if (info.activityInfo == null || !info.activityInfo.exported
                             || (info.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
                     String pkg = info.activityInfo.packageName;
                     if (Intent.CATEGORY_LEANBACK_LAUNCHER.equals(category)) tv.add(pkg);
-                    if (!pkg.equals(self) && !LibraryApps.excludedFromCatalog(excludedApps, pkg) && !unique.containsKey(pkg)) unique.put(pkg, info);
+                    if (!pkg.equals(self) && !LibraryApps.excludedFromCatalog(excludedApps, pkg) && !unique.containsKey(pkg)) {
+                        unique.put(pkg, info);
+                    }
                 }
             }
             Map<String, String> names = new HashMap<>();
@@ -278,10 +286,10 @@ final class AppLibraryDialog {
     private void fill(List<ResolveInfo> catalogue) {
         totalApps = catalogue.size();
         apps = catalogue;
-        Map<String, Boolean> home = new HashMap<>();
+        homeState.clear();
         for (ResolveInfo app : apps) {
             String pkg = app.activityInfo.packageName;
-            home.put(pkg, onHome.test(pkg));
+            homeState.put(pkg, onHome.test(pkg));
         }
         catalogTime = System.currentTimeMillis();
         Collator collator = Collator.getInstance();
@@ -290,15 +298,29 @@ final class AppLibraryDialog {
             boolean userA = (a.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) == 0;
             boolean userB = (b.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) == 0;
             if (userA != userB) return userA ? -1 : 1;
-            if (selectionMode) return LibraryApps.compareCatalog(home.get(pa), label(a), pa,
-                    home.get(pb), label(b), pb, collator);
-            int priority = LibraryApps.comparePriority(home.get(pa), installTimes.get(pa),
-                    home.get(pb), installTimes.get(pb), catalogTime);
-            if (priority != 0) return priority;
-            int byLabel = collator.compare(label(a), label(b));
-            return byLabel != 0 ? byLabel : pa.compareTo(pb);
+            return LibraryApps.compareCatalog(isOnHome(pa), label(a), pa,
+                    isOnHome(pb), label(b), pb, collator);
         });
         showCatalog();
+    }
+
+    private boolean isOnHome(String pkg) {
+        Boolean cached = homeState.get(pkg);
+        return cached != null ? cached : onHome.test(pkg);
+    }
+
+    private int shownCount() {
+        int count = 0;
+        for (ResolveInfo app : apps) {
+            if (isOnHome(app.activityInfo.packageName)) count++;
+        }
+        return count;
+    }
+
+    private void updateCountBadge() {
+        if (countView != null) {
+            countView.setText(activity.getString(R.string.library_shown_count, shownCount(), totalApps));
+        }
     }
 
     private String label(ResolveInfo app) {
@@ -316,7 +338,6 @@ final class AppLibraryDialog {
         catch (RuntimeException unavailable) { return pkg; }
     }
 
-    /** The app's icon from this opening's cache, or loaded on LOADER and set once it arrives. */
     private void bindIcon(ImageView icon, ResolveInfo app) {
         String pkg = app.activityInfo.packageName;
         icon.setTag(pkg);
@@ -334,156 +355,147 @@ final class AppLibraryDialog {
                 if (closed) return;
                 Drawable shown = result != null ? result : activity.getDrawable(R.drawable.ic_apps);
                 icons.put(pkg, shown);
-                // The view may show another app by now; a view bound to it later takes it from the cache.
                 if (pkg.equals(icon.getTag())) icon.setImageDrawable(shown);
             });
         });
     }
 
-    private void heading(String text) {
-        TextView title = text(text, 18, 0xFFFFFFFF);
-        title.setMaxLines(1);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        title.setPadding(dp(12), dp(10), dp(12), dp(8));
-        panel.addView(title, new LinearLayout.LayoutParams(-1, -2));
+    private String hint() {
+        return activity.getString(R.string.library_hint_toggle);
     }
 
-    /** Reuse translated actions instead of shipping another hint in every locale. */
-    private String hint(boolean home) {
-        if (selectionMode) return activity.getString(android.R.string.ok) + ": "
-                + activity.getString(home ? R.string.library_remove_shortcut : R.string.library_add_home);
-        return activity.getString(home || okOpens ? R.string.library_hint_open : R.string.library_hint_add)
-                + "   ·   " + activity.getString(R.string.redmi_store_hint);
+    private void applyStoreStyle(TextView store, boolean focused) {
+        store.setBackground(focused
+                ? surface(0xFFFFFFFF, 18, 0xFFFFFFFF, 0)
+                : surface(0x1EFFFFFF, 18, 0x2EFFFFFF, Math.max(1, dp(1))));
+        store.setTextColor(focused ? 0xFF16161A : 0xF0FFFFFF);
+        if (animations && !reducedMotion) {
+            store.animate().scaleX(focused ? 1.04f : 1f).scaleY(focused ? 1.04f : 1f).setDuration(140).start();
+        }
     }
 
     private void showCatalog() {
-        stopHighlight();
-        resize(catalogWidth, dp(280));
+        resize(catalogWidth, catalogHeight);
         panel.removeAllViews();
+
+        // Header
         LinearLayout header = new LinearLayout(activity);
         header.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(12), dp(4), dp(8), dp(4));
+        header.setPadding(dp(24), dp(14), dp(24), dp(10));
+
         TextView title = text(activity.getString(R.string.app_library), 22, Color.WHITE);
-        header.addView(title, new LinearLayout.LayoutParams(0, dp(36), 1));
-        title.setGravity(Gravity.CENTER_VERTICAL | (rtl ? Gravity.RIGHT : Gravity.LEFT));
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        TextView count = text(activity.getResources().getQuantityString(
-                R.plurals.library_app_count, totalApps, totalApps), 13, 0xA6FFFFFF);
-        count.setSingleLine(true);
-        TextView store = text(activity.getString(R.string.redmi_app_store), 18, Color.WHITE);
+        header.addView(title, new LinearLayout.LayoutParams(-2, -2));
+
+        countView = text(activity.getString(R.string.library_shown_count, shownCount(), totalApps), 12, 0xCCFFFFFF);
+        countView.setSingleLine(true);
+        countView.setPadding(dp(10), dp(4), dp(10), dp(4));
+        countView.setBackground(surface(0x18FFFFFF, 10, 0x22FFFFFF, Math.max(1, dp(1))));
+        LinearLayout.LayoutParams countParams = new LinearLayout.LayoutParams(-2, -2);
+        countParams.setMarginStart(dp(12));
+        header.addView(countView, countParams);
+
+        View spacer = new View(activity);
+        header.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView store = text(activity.getString(R.string.redmi_app_store), 14, 0xF0FFFFFF);
         store.setId(storeButtonId);
         store.setGravity(Gravity.CENTER);
-        store.setPadding(dp(14), 0, dp(14), 0);
+        store.setPadding(dp(16), 0, dp(16), 0);
         store.setFocusable(true);
         store.setClickable(true);
-        store.setBackground(surface(0xFFD07A4D, 14));
+        applyStoreStyle(store, false);
         store.setOnFocusChangeListener((v, focused) -> {
-            store.setBackground(surface(focused ? 0xFFFFD7AD : 0xFFD07A4D, 14));
-            store.setTextColor(focused ? 0xFF563320 : Color.WHITE);
+            applyStoreStyle(store, focused);
+            if (focused && instructions != null) {
+                instructions.setText(R.string.redmi_store_open_hint);
+            }
         });
         store.setOnClickListener(v -> {
-            try {
-                activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://appstore.mitv.xiaomi.com/home"))
-                        .setPackage("com.xiaomi.mitv.appstore"));
-                close();
-            } catch (ActivityNotFoundException e) {
-                Toast.makeText(activity, R.string.redmi_app_store, Toast.LENGTH_SHORT).show();
+            if (openMarket(activity)) close();
+        });
+        store.setOnKeyListener((v, key, event) -> {
+            if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+            if (key == KeyEvent.KEYCODE_DPAD_DOWN && catalog != null) {
+                focusGridItem(lastGridPosition);
+                return true;
             }
+            return key == KeyEvent.KEYCODE_DPAD_UP
+                    || key == KeyEvent.KEYCODE_DPAD_LEFT
+                    || key == KeyEvent.KEYCODE_DPAD_RIGHT;
         });
-        count.setPadding(0, 0, dp(16), 0);
-        header.addView(count, new LinearLayout.LayoutParams(-2, -2));
-        TextView updates = text(activity.getString(R.string.redmi_updates), 16, Color.WHITE);
-        updates.setGravity(Gravity.CENTER);
-        updates.setPadding(dp(14), 0, dp(14), 0);
-        updates.setFocusable(true);
-        updates.setClickable(true);
-        updates.setBackground(surface(0xFF586A63, 14));
-        updates.setOnFocusChangeListener((v, focused) -> {
-            updates.setBackground(surface(focused ? 0xFFFFD7AD : 0xFF586A63, 14));
-            updates.setTextColor(focused ? 0xFF563320 : Color.WHITE);
-        });
-        updates.setOnClickListener(v -> {
-            try {
-                Intent intent = new Intent("com.xiaomi.mitv.appstore.appmanager.upmanager.upmanageractivity")
-                        .setClassName("com.xiaomi.mitv.appstore", "com.xiaomi.mitv.appstore.appmanager.upmanager.UpManagerActivity");
-                activity.startActivity(intent);
-                close();
-            } catch (ActivityNotFoundException | SecurityException e) {
-                Toast.makeText(activity, R.string.not_available, Toast.LENGTH_SHORT).show();
-            }
-        });
-        LinearLayout.LayoutParams updateParams = new LinearLayout.LayoutParams(-2, dp(36));
-        updateParams.setMarginEnd(dp(10));
-        header.addView(updates, updateParams);
         header.addView(store, new LinearLayout.LayoutParams(-2, dp(36)));
-        // The launcher has no global supportsRtl: explicitly mirror this horizontal row.
-        if (rtl) {
-            header.removeView(count);
-            header.addView(count, 0);
-            count.setPadding(0, 0, dp(12), 0);
-        }
-        panel.addView(header, new LinearLayout.LayoutParams(-1, dp(44)));
-        instructions = text(hint(false), 13, 0xBBFFFFFF);
-        instructions.setSingleLine(true);
-        instructions.setEllipsize(TextUtils.TruncateAt.END);
-        instructions.setPadding(dp(12), 0, dp(12), dp(6));
-        panel.addView(instructions, new LinearLayout.LayoutParams(-1, dp(26)));
-        panel.setFocusableInTouchMode(apps.isEmpty());
-        if (apps.isEmpty()) {
-            instructions.setVisibility(View.GONE);
-            heading(activity.getString(R.string.library_empty));
-            panel.setFocusableInTouchMode(true);
-            store.requestFocus();
-            return;
-        }
-        shelf = new FrameLayout(activity);
-        // The glass uses physical x coordinates; only the catalogue mirrors its item order.
-        shelf.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        shelf.setClipChildren(false);
+        panel.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        // Subtle divider
+        View topDivider = new View(activity);
+        topDivider.setBackgroundColor(0x14FFFFFF);
+        LinearLayout.LayoutParams divParams = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
+        divParams.setMargins(dp(24), 0, dp(24), 0);
+        panel.addView(topDivider, divParams);
+
+        // Grid (always includes the trailing download card so Dangbei Market is directly reachable)
         RecyclerView list = new RecyclerView(activity);
-        list.setLayoutDirection(rtl ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         catalog = list;
-        list.setLayoutManager(new LinearLayoutManager(activity, RecyclerView.HORIZONTAL, false) {
-            @Override protected boolean isLayoutRTL() { return rtl; }
-        });
+        catalogAdapter = new Catalog();
+        list.setLayoutDirection(rtl ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
+        list.setLayoutManager(new GridLayoutManager(activity, columns));
         list.setItemAnimator(null);
         list.setOverScrollMode(View.OVER_SCROLL_NEVER);
         list.setClipToPadding(false);
-        list.setPadding(dp(10), dp(8), dp(10), dp(8));
-        list.setAdapter(new Catalog());
-        shelf.addView(list, new FrameLayout.LayoutParams(-1, -1));
-        highlight = new GlassView(activity, null);
-        highlight.setRadius(dp(20));
-        highlight.setAlpha(0f);
-        highlight.setFocusable(false);
-        highlight.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        shelf.addView(highlight, new FrameLayout.LayoutParams(dp(144), dp(180)));
-        scrollOffset = 0;
-        spring = new SpringAnimation(highlight, new FloatPropertyCompat<View>("libraryScrollX") {
-            @Override public float getValue(View view) { return view.getTranslationX() + scrollOffset; }
-            @Override public void setValue(View view, float value) { view.setTranslationX(value - scrollOffset); }
-        });
-        if (reducedMotion) Motion.reduce(spring);
-        else spring.setSpring(new SpringForce().setStiffness(260f).setDampingRatio(0.58f));
-        list.addOnScrollListener(new RecyclerView.OnScrollListener() {
-            @Override public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
-                scrollOffset += dx;
-                highlight.setTranslationX(highlight.getTranslationX() - dx);
-            }
-        });
-        panel.addView(shelf, new LinearLayout.LayoutParams(-1, 0, 1));
-        int position = Math.min(selectedPosition, apps.size() - 1);
+        list.setClipChildren(false);
+        list.setPadding(dp(18), dp(14), dp(18), dp(14));
+        list.setVerticalScrollBarEnabled(false);
+        list.setAdapter(catalogAdapter);
+        panel.addView(list, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        // Footer divider + dynamic hint
+        View bottomDivider = new View(activity);
+        bottomDivider.setBackgroundColor(0x12FFFFFF);
+        LinearLayout.LayoutParams bDivParams = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
+        bDivParams.setMargins(dp(24), 0, dp(24), 0);
+        panel.addView(bottomDivider, bDivParams);
+
+        instructions = text(hint(), 12, 0xA6FFFFFF);
+        instructions.setGravity(Gravity.CENTER);
+        instructions.setSingleLine(true);
+        instructions.setEllipsize(TextUtils.TruncateAt.END);
+        instructions.setPadding(dp(24), dp(10), dp(24), dp(12));
+        panel.addView(instructions, new LinearLayout.LayoutParams(-1, -2));
+
+        int totalItems = apps.size() + 1;
+        int position = Math.max(0, Math.min(selectedPosition, totalItems - 1));
         for (int i = 0; i < apps.size(); i++) {
-            if (apps.get(i).activityInfo.packageName.equals(selectedPackage)) { position = i; break; }
+            if (apps.get(i).activityInfo.packageName.equals(selectedPackage)) {
+                position = i;
+                break;
+            }
         }
-        ((LinearLayoutManager) list.getLayoutManager()).scrollToPositionWithOffset(position, selectedOffset);
+        lastGridPosition = position;
         final int target = position;
+        list.scrollToPosition(target);
         list.post(() -> {
             if (catalog != list || !popup.isShowing()) return;
-            RecyclerView.ViewHolder holder = list.findViewHolderForAdapterPosition(target);
-            if (holder != null) holder.itemView.requestFocus();
+            focusGridItem(target);
+        });
+    }
+
+    private void focusGridItem(int index) {
+        if (catalog == null) return;
+        int totalItems = apps.size() + 1;
+        int safe = Math.max(0, Math.min(index, totalItems - 1));
+        RecyclerView.ViewHolder holder = catalog.findViewHolderForAdapterPosition(safe);
+        if (holder != null) {
+            holder.itemView.requestFocus();
+            return;
+        }
+        catalog.scrollToPosition(safe);
+        catalog.post(() -> {
+            if (catalog == null || !popup.isShowing()) return;
+            RecyclerView.ViewHolder h = catalog.findViewHolderForAdapterPosition(safe);
+            if (h != null) h.itemView.requestFocus();
         });
     }
 
@@ -497,72 +509,34 @@ final class AppLibraryDialog {
         if (catalog == null || !popup.isShowing()) return;
         catalog.post(() -> {
             if (catalog == null || !popup.isShowing() || actionPopup != null) return;
-            RecyclerView.ViewHolder holder = catalog.findViewHolderForAdapterPosition(selectedPosition);
-            if (holder != null) holder.itemView.requestFocus();
+            focusGridItem(selectedPosition);
         });
     }
 
-    private void changeHome(ResolveInfo app, boolean add) {
-        if (!LibraryApps.save(activity, app.activityInfo.packageName, add)) {
+    private void toggleHome(ResolveInfo app, int position) {
+        String pkg = app.activityInfo.packageName;
+        boolean add = !isOnHome(pkg);
+        if (!LibraryApps.save(activity, pkg, add)) {
             Toast.makeText(activity, R.string.library_save_failed, Toast.LENGTH_LONG).show();
             return;
         }
-        if (selectionMode) {
-            updateSelectionFocus(app, add);
-            changed.run();
-            fill(new ArrayList<>(apps));
-            return;
-        }
-        selectedOffset = 0;
-        if (add && catalog != null) {
-            RecyclerView.ViewHolder holder = catalog.findViewHolderForAdapterPosition(selectedPosition);
-            if (holder != null) {
-                View card = holder.itemView;
-                RecyclerView.LayoutParams params = (RecyclerView.LayoutParams) card.getLayoutParams();
-                selectedOffset = rtl
-                        ? catalog.getWidth() - catalog.getPaddingRight()
-                            - catalog.getLayoutManager().getDecoratedRight(card) - params.rightMargin
-                        : catalog.getLayoutManager().getDecoratedLeft(card)
-                            - params.leftMargin - catalog.getPaddingLeft();
-            }
-            // Advance through missing shortcuts instead of following the newly checked app
-            // into the Home group. Preserve its screen slot when the catalogue is rebuilt.
-            int next = LibraryApps.nextFocus(selectedPosition, apps.size(),
-                    index -> !onHome.test(apps.get(index).activityInfo.packageName));
-            if (next >= 0) {
-                selectedPackage = apps.get(next).activityInfo.packageName;
-                selectedPosition = next;
-            }
-        }
+        homeState.put(pkg, add);
+        selectedPackage = pkg;
+        selectedPosition = position;
+        lastGridPosition = position;
         dismissActions();
         changed.run();
-        refresh();
-    }
-
-    private void updateSelectionFocus(ResolveInfo app, boolean add) {
-        int position = apps.indexOf(app);
-        int next = add ? -1 : LibraryApps.nextAfterRemoval(position, apps.size());
-        selectedOffset = 0;
-        if (!add && catalog != null) {
-            RecyclerView.ViewHolder holder = catalog.findViewHolderForAdapterPosition(position);
-            if (holder != null) {
-                View card = holder.itemView;
-                RecyclerView.LayoutParams params = (RecyclerView.LayoutParams) card.getLayoutParams();
-                selectedOffset = rtl
-                        ? catalog.getWidth() - catalog.getPaddingRight()
-                            - catalog.getLayoutManager().getDecoratedRight(card) - params.rightMargin
-                        : catalog.getLayoutManager().getDecoratedLeft(card)
-                            - params.leftMargin - catalog.getPaddingLeft();
-            }
+        updateCountBadge();
+        if (catalogAdapter != null && position >= 0 && position < apps.size()) {
+            catalogAdapter.notifyItemChanged(position);
         }
-        selectedPackage = next >= 0 ? apps.get(next).activityInfo.packageName : app.activityInfo.packageName;
+        if (instructions != null) instructions.setText(hint());
     }
 
     private void open(ResolveInfo app) {
         close();
         Intent intent = new Intent(Intent.ACTION_MAIN).setComponent(
                 new ComponentName(app.activityInfo.packageName, app.activityInfo.name));
-        // TV apps keep the leanback launch intent, so an app already running resumes instead of restarting.
         if (tvPackages.contains(app.activityInfo.packageName)) intent.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         try { activity.startActivity(intent); }
@@ -575,7 +549,6 @@ final class AppLibraryDialog {
         dismissActions();
         selectedPackage = app.activityInfo.packageName;
         String pkg = selectedPackage;
-        if (spring != null) spring.cancel();
         View menuPanel = activity.getLayoutInflater().inflate(R.layout.popup_inputs, panel, false);
         LinearLayout rows = menuPanel.findViewById(R.id.rows);
         PopupWindow menu = new PopupWindow(menuPanel, dp(220), ViewGroup.LayoutParams.WRAP_CONTENT, true);
@@ -589,15 +562,14 @@ final class AppLibraryDialog {
             restoreCardFocus();
         });
         addAction(rows, R.string.library_open, () -> open(app));
-        boolean home = onHome.test(pkg);
+        boolean home = isOnHome(pkg);
         addAction(rows, home ? R.string.library_remove_shortcut : R.string.library_add_home,
-                () -> changeHome(app, !home));
+                () -> toggleHome(app, selectedPosition));
         Intent info = SystemSettings.appInfo(activity, pkg);
         if (info != null) addAction(rows, R.string.library_app_info, () -> {
             close();
-            try {
-                activity.startActivity(info);
-            } catch (ActivityNotFoundException | SecurityException e) {
+            try { activity.startActivity(info); }
+            catch (ActivityNotFoundException | SecurityException e) {
                 Toast.makeText(activity, activity.getString(R.string.cant_open, label(app)), Toast.LENGTH_SHORT).show();
             }
         });
@@ -631,8 +603,9 @@ final class AppLibraryDialog {
         menuPanel.setScaleY(0.92f);
         menuPanel.setTranslationY(-dp(8));
         menu.showAtLocation(activity.getWindow().getDecorView(), Gravity.TOP | Gravity.START, x, y);
-        menuPanel.animate().alpha(1f).scaleY(1f).translationY(0f).setDuration(reducedMotion ? Motion.REDUCED_MS : 220)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+        menuPanel.animate().alpha(1f).scaleY(1f).translationY(0f)
+                .setDuration(reducedMotion ? Motion.REDUCED_MS : 180)
+                .setInterpolator(new DecelerateInterpolator(1.6f)).start();
         rows.getChildAt(0).requestFocus();
     }
 
@@ -668,90 +641,242 @@ final class AppLibraryDialog {
 
     private int dp(int value) { return Math.round(value * density); }
 
+    private void applyCardStyle(View card, boolean home, boolean focused) {
+        if (focused) {
+            card.setBackground(surface(home ? 0x33FFFFFF : 0x24FFFFFF, 18, 0xEEFFFFFF, Math.max(2, dp(1))));
+        } else if (home) {
+            card.setBackground(surface(0x1CFFFFFF, 18, 0x2EFFFFFF, Math.max(1, dp(1))));
+        } else {
+            card.setBackground(surface(0x0AFFFFFF, 18, 0x16FFFFFF, Math.max(1, dp(1))));
+        }
+        float targetScale = focused ? 1.05f : 1f;
+        if (animations && !reducedMotion) {
+            card.animate().scaleX(targetScale).scaleY(targetScale)
+                    .translationZ(focused ? dp(8) : 0f)
+                    .setDuration(focused ? 150 : 120)
+                    .setInterpolator(new DecelerateInterpolator(1.5f))
+                    .start();
+        } else {
+            card.setScaleX(targetScale);
+            card.setScaleY(targetScale);
+            card.setTranslationZ(focused ? dp(8) : 0f);
+        }
+    }
+
+    private void applyDownloadCardStyle(View card, boolean focused) {
+        if (focused) {
+            card.setBackground(surface(0x2EFFFFFF, 18, 0xEEFFFFFF, Math.max(2, dp(1))));
+        } else {
+            GradientDrawable dashed = new GradientDrawable();
+            dashed.setColor(0x0CFFFFFF);
+            dashed.setCornerRadius(dp(18));
+            dashed.setStroke(Math.max(1, dp(1)), 0x52FFFFFF, dp(5), dp(4));
+            card.setBackground(dashed);
+        }
+        float targetScale = focused ? 1.05f : 1f;
+        if (animations && !reducedMotion) {
+            card.animate().scaleX(targetScale).scaleY(targetScale)
+                    .translationZ(focused ? dp(8) : 0f)
+                    .setDuration(focused ? 150 : 120)
+                    .setInterpolator(new DecelerateInterpolator(1.5f))
+                    .start();
+        } else {
+            card.setScaleX(targetScale);
+            card.setScaleY(targetScale);
+            card.setTranslationZ(focused ? dp(8) : 0f);
+        }
+    }
+
     private final class Catalog extends RecyclerView.Adapter<Row> {
+        private static final int TYPE_APP = 0;
+        private static final int TYPE_DOWNLOAD = 1;
+
+        @Override public int getItemViewType(int position) {
+            return position < apps.size() ? TYPE_APP : TYPE_DOWNLOAD;
+        }
+
         @NonNull @Override public Row onCreateViewHolder(@NonNull ViewGroup parent, int type) {
-            FrameLayout row = new FrameLayout(activity);
-            RecyclerView.LayoutParams params = new RecyclerView.LayoutParams(dp(132), dp(170));
-            params.setMargins(dp(6), dp(2), dp(6), dp(2));
-            row.setLayoutParams(params);
-            row.setPadding(dp(10), dp(12), dp(10), dp(10));
-            row.setFocusableInTouchMode(true);
-            row.setClickable(true);
+            FrameLayout card = new FrameLayout(activity);
+            RecyclerView.LayoutParams params = new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(136));
+            params.setMargins(dp(6), dp(6), dp(6), dp(6));
+            card.setLayoutParams(params);
+            card.setFocusableInTouchMode(true);
+            card.setClickable(true);
+            card.setClipChildren(false);
+            card.setClipToPadding(false);
+
             LinearLayout content = new LinearLayout(activity);
             content.setOrientation(LinearLayout.VERTICAL);
-            content.setGravity(Gravity.CENTER_HORIZONTAL);
-            row.addView(content, new FrameLayout.LayoutParams(-1, -1));
+            content.setGravity(Gravity.CENTER);
+            content.setPadding(dp(10), dp(20), dp(10), dp(10));
+            card.addView(content, new FrameLayout.LayoutParams(-1, -1));
+
+            if (type == TYPE_DOWNLOAD) {
+                TextView plus = text("＋", 24, 0xF0FFFFFF);
+                plus.setId(R.id.icon);
+                plus.setGravity(Gravity.CENTER);
+                plus.setBackground(surface(0x1EFFFFFF, 26, 0x2EFFFFFF, Math.max(1, dp(1))));
+                content.addView(plus, new LinearLayout.LayoutParams(dp(50), dp(50)));
+
+                TextView name = text(activity.getString(R.string.library_download_title), 13, 0xF0FFFFFF);
+                name.setId(R.id.title);
+                name.setGravity(Gravity.CENTER);
+                name.setSingleLine(true);
+                LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(-1, -2);
+                nameParams.topMargin = dp(10);
+                content.addView(name, nameParams);
+
+                TextView sub = text(activity.getString(R.string.library_download_subtitle), 10, 0x99FFFFFF);
+                sub.setId(R.id.status);
+                sub.setGravity(Gravity.CENTER);
+                sub.setSingleLine(true);
+                LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(-1, -2);
+                subParams.topMargin = dp(3);
+                content.addView(sub, subParams);
+                return new Row(card);
+            }
+
             ImageView icon = new ImageView(activity);
             icon.setId(R.id.icon);
             icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            content.addView(icon, new LinearLayout.LayoutParams(dp(60), dp(60)));
-            TextView name = text("", 15, Color.WHITE);
+            content.addView(icon, new LinearLayout.LayoutParams(dp(50), dp(50)));
+
+            TextView name = text("", 13, 0xF0FFFFFF);
             name.setId(R.id.title);
             name.setGravity(Gravity.CENTER);
-            name.setMaxLines(2);
-            LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(-1, dp(44));
+            name.setMaxLines(1);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(-1, -2);
             nameParams.topMargin = dp(10);
             content.addView(name, nameParams);
-            TextView status = text("", 11, 0xBBFFFFFF);
+
+            TextView status = text("", 10, 0x99FFFFFF);
             status.setId(R.id.status);
             status.setGravity(Gravity.CENTER);
-            status.setMaxLines(2);
-            content.addView(status, new LinearLayout.LayoutParams(-1, -2));
+            status.setSingleLine(true);
+            LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(-1, -2);
+            statusParams.topMargin = dp(3);
+            content.addView(status, statusParams);
+
             View check = new View(activity);
             check.setId(R.id.dot);
-            FrameLayout.LayoutParams badge = new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP | Gravity.END);
-            badge.setMargins(0, dp(2), dp(2), 0);
-            row.addView(check, badge);
-            return new Row(row);
+            FrameLayout.LayoutParams badge = new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.TOP | Gravity.END);
+            badge.setMargins(0, dp(8), dp(8), 0);
+            card.addView(check, badge);
+            return new Row(card);
         }
-        @Override public void onBindViewHolder(@NonNull Row holder, int position) {
-            ResolveInfo app = apps.get(position);
-            holder.itemView.setNextFocusUpId(storeButtonId);
-            String pkg = app.activityInfo.packageName;
-            bindIcon(holder.itemView.findViewById(R.id.icon), app);
-            TextView name = holder.itemView.findViewById(R.id.title);
-            name.setText(label(app));
-            name.setEllipsize(TextUtils.TruncateAt.END);
-            TextView status = holder.itemView.findViewById(R.id.status);
-            boolean home = onHome.test(pkg);
-            boolean recent = !selectionMode && LibraryApps.recent(installTimes.getOrDefault(pkg, 0L), catalogTime);
-            status.setText(home ? R.string.library_on_home : recent ? R.string.library_recent : R.string.library_add_home);
-            status.setVisibility(home || !okOpens ? View.VISIBLE : View.INVISIBLE);
-            holder.itemView.setBackground(surface(home ? 0x1475BBA4 : 0x0CFFFFFF, 18));
-            View check = holder.itemView.findViewById(R.id.dot);
-            check.getLayoutParams().width = dp(home ? 18 : 8);
-            check.getLayoutParams().height = dp(home ? 18 : 8);
-            if (home) check.setBackgroundResource(R.drawable.library_check);
-            else check.setBackground(surface(0xFF70D9A0, 8));
-            check.setVisibility(home || recent ? View.VISIBLE : View.GONE);
-            holder.itemView.setOnClickListener(v -> {
-                boolean onHomeNow = onHome.test(pkg);
-                if (LibraryApps.okOpens(selectionMode, okOpens, onHomeNow)) open(app);
-                else changeHome(app, !onHomeNow);
-            });
-            holder.itemView.setOnLongClickListener(selectionMode ? null : v -> { showActions(app, v); return true; });
-            holder.itemView.setOnFocusChangeListener((v, focused) -> {
-                if (focused) {
-                    selectedPackage = pkg;
-                    instructions.setText(hint(onHome.test(pkg)));
-                    v.post(() -> { if (v.hasFocus() && catalog != null) highlight(v, true); });
-                    int index = holder.getBindingAdapterPosition();
-                    if (index != RecyclerView.NO_POSITION) selectedPosition = index;
-                }
-            });
-            holder.itemView.setOnKeyListener((v, key, event) -> {
+
+        private void bindGridKeys(View card, RecyclerView.ViewHolder holder) {
+            int totalItems = apps.size() + 1;
+            card.setOnKeyListener((v, key, event) -> {
+                if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
                 int index = holder.getBindingAdapterPosition();
-                if (key == KeyEvent.KEYCODE_DPAD_UP && event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (index == RecyclerView.NO_POSITION) return false;
+                int row = index / columns;
+                int col = index % columns;
+                int lastRow = (totalItems - 1) / columns;
+                if (key == KeyEvent.KEYCODE_DPAD_UP && row == 0) {
+                    lastGridPosition = index;
                     View store = panel.findViewById(storeButtonId);
                     if (store != null) store.requestFocus();
                     return true;
                 }
-                return event.getAction() == KeyEvent.ACTION_DOWN && (key == KeyEvent.KEYCODE_DPAD_DOWN
-                        || (rtl ? key == KeyEvent.KEYCODE_DPAD_RIGHT : key == KeyEvent.KEYCODE_DPAD_LEFT) && index == 0
-                        || (rtl ? key == KeyEvent.KEYCODE_DPAD_LEFT : key == KeyEvent.KEYCODE_DPAD_RIGHT) && index == apps.size() - 1);
+                if (key == KeyEvent.KEYCODE_DPAD_DOWN && row == lastRow) {
+                    return true;
+                }
+                if (rtl) {
+                    if (key == KeyEvent.KEYCODE_DPAD_RIGHT && col == 0) return true;
+                    if (key == KeyEvent.KEYCODE_DPAD_LEFT && (col == columns - 1 || index == totalItems - 1)) return true;
+                } else {
+                    if (key == KeyEvent.KEYCODE_DPAD_LEFT && col == 0) return true;
+                    if (key == KeyEvent.KEYCODE_DPAD_RIGHT && (col == columns - 1 || index == totalItems - 1)) return true;
+                }
+                return false;
             });
         }
-        @Override public int getItemCount() { return apps.size(); }
+
+        @Override public void onBindViewHolder(@NonNull Row holder, int position) {
+            View card = holder.itemView;
+            if (getItemViewType(position) == TYPE_DOWNLOAD) {
+                boolean focused = card.hasFocus();
+                applyDownloadCardStyle(card, focused);
+                card.setOnClickListener(v -> {
+                    if (openMarket(activity)) close();
+                });
+                card.setOnLongClickListener(null);
+                card.setOnFocusChangeListener((v, hasFocus) -> {
+                    applyDownloadCardStyle(v, hasFocus);
+                    if (hasFocus) {
+                        int index = holder.getBindingAdapterPosition();
+                        if (index != RecyclerView.NO_POSITION) {
+                            selectedPosition = index;
+                            lastGridPosition = index;
+                        }
+                        selectedPackage = null;
+                        if (instructions != null) instructions.setText(R.string.redmi_store_open_hint);
+                    }
+                });
+                bindGridKeys(card, holder);
+                return;
+            }
+
+            ResolveInfo app = apps.get(position);
+            String pkg = app.activityInfo.packageName;
+            ImageView icon = card.findViewById(R.id.icon);
+            bindIcon(icon, app);
+
+            TextView name = card.findViewById(R.id.title);
+            name.setText(label(app));
+
+            boolean home = isOnHome(pkg);
+            boolean focused = card.hasFocus();
+            icon.setAlpha(home ? 1f : (focused ? 0.85f : 0.55f));
+            name.setTextColor(focused ? Color.WHITE : (home ? 0xF0FFFFFF : 0x99FFFFFF));
+
+            TextView status = card.findViewById(R.id.status);
+            status.setText(home ? R.string.library_status_shown : R.string.library_status_hidden);
+            status.setTextColor(home ? 0xCC86EFAC : 0x80FFFFFF);
+            status.setVisibility(View.VISIBLE);
+
+            View check = card.findViewById(R.id.dot);
+            if (home) {
+                check.setBackgroundResource(R.drawable.library_check);
+            } else {
+                check.setBackground(surface(0x20000000, 10, 0x88FFFFFF, Math.max(1, dp(1))));
+            }
+            check.setVisibility(View.VISIBLE);
+
+            applyCardStyle(card, home, focused);
+
+            card.setOnClickListener(v -> {
+                int index = holder.getBindingAdapterPosition();
+                if (index != RecyclerView.NO_POSITION) toggleHome(app, index);
+            });
+            card.setOnLongClickListener(v -> {
+                int index = holder.getBindingAdapterPosition();
+                if (index != RecyclerView.NO_POSITION) selectedPosition = index;
+                showActions(app, v);
+                return true;
+            });
+            card.setOnFocusChangeListener((v, hasFocus) -> {
+                boolean nowHome = isOnHome(pkg);
+                applyCardStyle(v, nowHome, hasFocus);
+                icon.setAlpha(nowHome ? 1f : (hasFocus ? 0.85f : 0.55f));
+                name.setTextColor(hasFocus ? Color.WHITE : (nowHome ? 0xF0FFFFFF : 0x99FFFFFF));
+                if (hasFocus) {
+                    int index = holder.getBindingAdapterPosition();
+                    if (index != RecyclerView.NO_POSITION) {
+                        selectedPosition = index;
+                        lastGridPosition = index;
+                    }
+                    selectedPackage = pkg;
+                    if (instructions != null) instructions.setText(hint());
+                }
+            });
+            bindGridKeys(card, holder);
+        }
+
+        @Override public int getItemCount() { return apps.size() + 1; }
     }
 
     private static final class Row extends RecyclerView.ViewHolder {

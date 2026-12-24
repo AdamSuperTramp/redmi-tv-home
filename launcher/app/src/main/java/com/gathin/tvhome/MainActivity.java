@@ -3254,9 +3254,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 if (vendor != null) open(vendor);
             });
         }
-        addSettingsMenuRow(rows, popup, R.string.redmi_app_store, () -> open(
-                new Intent(Intent.ACTION_VIEW, Uri.parse("market://appstore.mitv.xiaomi.com/home"))
-                        .setPackage("com.xiaomi.mitv.appstore")));
+        addSettingsMenuRow(rows, popup, R.string.redmi_app_store, () -> AppLibraryDialog.openMarket(this));
         if (appLibraryEnabled) addSettingsMenuRow(rows, popup, R.string.app_library, this::onLibraryRequested);
         if (moduleCards) addSettingsMenuRow(rows, popup, R.string.module_cards, this::showModuleCards);
         if (dockRow) addSettingsMenuRow(rows, popup, R.string.dock_edit, this::startDockEdit);
